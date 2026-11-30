@@ -4,9 +4,8 @@ use breaker::{Breaker, Config};
 use std::time::Duration;
 
 fn main() {
-    let mut cb = Breaker::new(
-        Config::new(3, 2, Duration::from_secs(2)).with_half_open_max_calls(1),
-    );
+    let mut cb =
+        Breaker::new(Config::new(3, 2, Duration::from_secs(2)).with_half_open_max_calls(1));
 
     println!("=== breaker demo ===\n");
 
