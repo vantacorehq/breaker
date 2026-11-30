@@ -55,11 +55,7 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn new(
-        failure_threshold: u32,
-        success_threshold: u32,
-        open_duration: Duration,
-    ) -> Self {
+    pub fn new(failure_threshold: u32, success_threshold: u32, open_duration: Duration) -> Self {
         Self {
             failure_threshold,
             success_threshold,
@@ -347,9 +343,8 @@ mod tests {
 
     #[test]
     fn half_open_then_close() {
-        let mut cb = Breaker::new(
-            Config::new(2, 2, Duration::from_millis(40)).with_half_open_max_calls(2),
-        );
+        let mut cb =
+            Breaker::new(Config::new(2, 2, Duration::from_millis(40)).with_half_open_max_calls(2));
 
         cb.on_failure();
         cb.on_failure();
@@ -367,9 +362,8 @@ mod tests {
 
     #[test]
     fn half_open_max_calls_respected() {
-        let mut cb = Breaker::new(
-            Config::new(1, 3, Duration::from_millis(20)).with_half_open_max_calls(1),
-        );
+        let mut cb =
+            Breaker::new(Config::new(1, 3, Duration::from_millis(20)).with_half_open_max_calls(1));
 
         cb.on_failure();
         assert_eq!(cb.state(), State::Open);
