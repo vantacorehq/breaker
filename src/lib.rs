@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn zero_thresholds_are_normalized_to_one() {
-        let mut config = Config::new(0, 0, Duration::ZERO);
+        let mut config = Config::new(0, 0, Duration::from_secs(60));
         config.half_open_max_calls = 0;
         let mut breaker = Breaker::new(config);
         assert!(breaker.allow());
