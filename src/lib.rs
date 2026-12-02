@@ -526,9 +526,7 @@ mod tests {
     #[test]
     fn late_success_from_a_pre_open_call_cannot_close_the_circuit() {
         use std::sync::{mpsc, Arc};
-        let breaker = Arc::new(SyncBreaker::new(
-            Config::new(1, 1, Duration::ZERO),
-        ));
+        let breaker = Arc::new(SyncBreaker::new(Config::new(1, 1, Duration::ZERO)));
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
 
@@ -542,7 +540,10 @@ mod tests {
         });
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
 
-        assert_eq!(breaker.call(|| Err::<(), _>("failure")), Some(Err("failure")));
+        assert_eq!(
+            breaker.call(|| Err::<(), _>("failure")),
+            Some(Err("failure"))
+        );
         assert_eq!(breaker.state(), State::Open);
         release_tx.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Some(Ok(())));
