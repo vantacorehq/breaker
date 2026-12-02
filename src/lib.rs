@@ -291,14 +291,19 @@ impl SyncBreaker {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Low-level admission check for non-overlapping manual calls.
+    ///
+    /// Use call() when requests may overlap so completions retain their admission generation.
     pub fn allow(&self) -> bool {
         self.lock().allow()
     }
 
+    /// Complete a manually admitted, non-overlapping call.
     pub fn on_success(&self) {
         self.lock().on_success()
     }
 
+    /// Complete a manually admitted, non-overlapping call.
     pub fn on_failure(&self) {
         self.lock().on_failure()
     }
