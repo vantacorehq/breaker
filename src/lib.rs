@@ -86,7 +86,10 @@ pub struct Breaker {
 }
 
 impl Breaker {
-    pub fn new(config: Config) -> Self {
+    pub fn new(mut config: Config) -> Self {
+        config.failure_threshold = config.failure_threshold.max(1);
+        config.success_threshold = config.success_threshold.max(1);
+        config.half_open_max_calls = config.half_open_max_calls.max(1);
         Self {
             config,
             state: State::Closed,
@@ -120,9 +123,9 @@ impl Breaker {
         };
 
         if allowed {
-            self.stats.total_calls += 1;
+            self.stats.total_calls = self.stats.total_calls.saturating_add(1);
         } else {
-            self.stats.rejected += 1;
+            self.stats.rejected = self.stats.rejected.saturating_add(1);
         }
         allowed
     }
@@ -130,7 +133,7 @@ impl Breaker {
     /// Record a successful call.
     pub fn on_success(&mut self) {
         self.maybe_transition();
-        self.stats.successes += 1;
+        self.stats.successes = self.stats.successes.saturating_add(1);
 
         match self.state {
             State::Closed => {
@@ -138,7 +141,7 @@ impl Breaker {
             }
             State::HalfOpen => {
                 self.half_open_inflight = self.half_open_inflight.saturating_sub(1);
-                self.success_count += 1;
+                self.success_count = self.success_count.saturating_add(1);
                 if self.success_count >= self.config.success_threshold {
                     self.transition_to_closed();
                 }
@@ -150,11 +153,11 @@ impl Breaker {
     /// Record a failed call.
     pub fn on_failure(&mut self) {
         self.maybe_transition();
-        self.stats.failures += 1;
+        self.stats.failures = self.stats.failures.saturating_add(1);
 
         match self.state {
             State::Closed => {
-                self.failure_count += 1;
+                self.failure_count = self.failure_count.saturating_add(1);
                 if self.failure_count >= self.config.failure_threshold {
                     self.transition_to_open();
                 }
@@ -217,7 +220,7 @@ impl Breaker {
         self.failure_count = 0;
         self.success_count = 0;
         self.half_open_inflight = 0;
-        self.stats.times_opened += 1;
+        self.stats.times_opened = self.stats.times_opened.saturating_add(1);
     }
 
     fn transition_to_half_open(&mut self) {
@@ -277,7 +280,17 @@ impl SyncBreaker {
     }
 
     pub fn call<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Option<Result<T, E>> {
-        self.lock().call(f)
+        // Do not hold the mutex while user code runs. Otherwise a slow request
+        // serializes every caller and defeats the Half-Open concurrency limit.
+        if !self.allow() {
+            return None;
+        }
+        let result = f();
+        match &result {
+            Ok(_) => self.on_success(),
+            Err(_) => self.on_failure(),
+        }
+        Some(result)
     }
 
     pub fn state(&self) -> State {
@@ -424,6 +437,57 @@ mod tests {
         cb.reset();
         assert_eq!(cb.state(), State::Closed);
         assert!(cb.allow());
+    }
+
+    #[test]
+    fn sync_call_does_not_hold_mutex_while_user_code_runs() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let breaker = Arc::new(SyncBreaker::new(
+            Config::new(1, 2, Duration::ZERO).with_half_open_max_calls(2),
+        ));
+        breaker.on_failure();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let first_breaker = Arc::clone(&breaker);
+        let first_started = started_tx.clone();
+        let first = thread::spawn(move || {
+            first_breaker.call(|| {
+                first_started.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let second_breaker = Arc::clone(&breaker);
+        let second = thread::spawn(move || {
+            second_breaker.call(|| {
+                started_tx.send(()).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        let second_started_while_first_running =
+            started_rx.recv_timeout(Duration::from_millis(150)).is_ok();
+
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(Ok(())));
+        assert_eq!(second.join().unwrap(), Some(Ok(())));
+        assert!(second_started_while_first_running);
+        assert_eq!(breaker.state(), State::Closed);
+    }
+
+    #[test]
+    fn zero_thresholds_are_normalized_to_one() {
+        let mut config = Config::new(0, 0, Duration::ZERO);
+        config.half_open_max_calls = 0;
+        let mut breaker = Breaker::new(config);
+        assert!(breaker.allow());
+        breaker.on_failure();
+        assert_eq!(breaker.state(), State::Open);
+        assert!(!breaker.allow());
     }
 
     #[test]
