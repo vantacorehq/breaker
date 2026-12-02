@@ -571,9 +571,11 @@ mod tests {
     fn stale_success_cannot_consume_a_new_half_open_probe() {
         use std::sync::{mpsc, Arc};
 
-        let breaker = Arc::new(SyncBreaker::new(
-            Config::new(1, 1, Duration::from_millis(20)),
-        ));
+        let breaker = Arc::new(SyncBreaker::new(Config::new(
+            1,
+            1,
+            Duration::from_millis(20),
+        )));
         let (old_started_tx, old_started_rx) = mpsc::channel();
         let (old_release_tx, old_release_rx) = mpsc::channel();
 
@@ -587,7 +589,10 @@ mod tests {
         });
         old_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
 
-        assert_eq!(breaker.call(|| Err::<(), _>("failure")), Some(Err("failure")));
+        assert_eq!(
+            breaker.call(|| Err::<(), _>("failure")),
+            Some(Err("failure"))
+        );
         assert_eq!(breaker.state(), State::Open);
         thread::sleep(Duration::from_millis(30));
 
