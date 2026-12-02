@@ -563,6 +563,52 @@ mod tests {
     }
 
     #[test]
+    fn stale_success_cannot_consume_a_new_half_open_probe() {
+        use std::sync::{mpsc, Arc};
+
+        let breaker = Arc::new(SyncBreaker::new(
+            Config::new(1, 1, Duration::from_millis(20)),
+        ));
+        let (old_started_tx, old_started_rx) = mpsc::channel();
+        let (old_release_tx, old_release_rx) = mpsc::channel();
+
+        let old_breaker = Arc::clone(&breaker);
+        let old_call = thread::spawn(move || {
+            old_breaker.call(|| {
+                old_started_tx.send(()).unwrap();
+                old_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        old_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(breaker.call(|| Err::<(), _>("failure")), Some(Err("failure")));
+        assert_eq!(breaker.state(), State::Open);
+        thread::sleep(Duration::from_millis(30));
+
+        let (probe_started_tx, probe_started_rx) = mpsc::channel();
+        let (probe_release_tx, probe_release_rx) = mpsc::channel();
+        let probe_breaker = Arc::clone(&breaker);
+        let probe = thread::spawn(move || {
+            probe_breaker.call(|| {
+                probe_started_tx.send(()).unwrap();
+                probe_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        probe_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(breaker.state(), State::HalfOpen);
+
+        old_release_tx.send(()).unwrap();
+        assert_eq!(old_call.join().unwrap(), Some(Ok(())));
+        assert_eq!(breaker.state(), State::HalfOpen);
+
+        probe_release_tx.send(()).unwrap();
+        assert_eq!(probe.join().unwrap(), Some(Ok(())));
+        assert_eq!(breaker.state(), State::Closed);
+    }
+
+    #[test]
     fn sync_breaker_basic() {
         let cb = SyncBreaker::new(Config::new(2, 1, Duration::from_secs(10)));
         assert!(cb.allow());
