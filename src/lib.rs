@@ -601,7 +601,9 @@ mod tests {
                 Ok::<_, ()>(())
             })
         });
-        probe_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        probe_started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
         assert_eq!(breaker.state(), State::HalfOpen);
 
         old_release_tx.send(()).unwrap();
