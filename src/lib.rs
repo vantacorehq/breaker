@@ -179,14 +179,18 @@ impl Breaker {
         if !self.allow() {
             return None;
         }
-        match f() {
-            Ok(v) => {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(Ok(value)) => {
                 self.on_success();
-                Some(Ok(v))
+                Some(Ok(value))
             }
-            Err(e) => {
+            Ok(Err(error)) => {
                 self.on_failure();
-                Some(Err(e))
+                Some(Err(error))
+            }
+            Err(payload) => {
+                self.on_failure();
+                std::panic::resume_unwind(payload)
             }
         }
     }
@@ -285,12 +289,19 @@ impl SyncBreaker {
         if !self.allow() {
             return None;
         }
-        let result = f();
-        match &result {
-            Ok(_) => self.on_success(),
-            Err(_) => self.on_failure(),
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(result) => {
+                match &result {
+                    Ok(_) => self.on_success(),
+                    Err(_) => self.on_failure(),
+                }
+                Some(result)
+            }
+            Err(payload) => {
+                self.on_failure();
+                std::panic::resume_unwind(payload)
+            }
         }
-        Some(result)
     }
 
     pub fn state(&self) -> State {
@@ -477,6 +488,21 @@ mod tests {
         assert_eq!(second.join().unwrap(), Some(Ok(())));
         assert!(second_started_while_first_running);
         assert_eq!(breaker.state(), State::Closed);
+    }
+
+    #[test]
+    fn panic_releases_half_open_probe_permit() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let breaker = SyncBreaker::new(
+            Config::new(1, 1, Duration::ZERO).with_half_open_max_calls(1),
+        );
+        breaker.on_failure();
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            breaker.call(|| -> Result<(), ()> { panic!("probe panic") })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(breaker.state(), State::Open);
+        assert_eq!(breaker.stats().failures, 2);
     }
 
     #[test]
