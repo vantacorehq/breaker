@@ -82,6 +82,7 @@ pub struct Breaker {
     /// Number of calls currently allowed / in-flight while Half-Open.
     half_open_inflight: u32,
     opened_at: Option<Instant>,
+    generation: u64,
     stats: Stats,
 }
 
@@ -97,6 +98,7 @@ impl Breaker {
             success_count: 0,
             half_open_inflight: 0,
             opened_at: None,
+            generation: 0,
             stats: Stats::default(),
         }
     }
@@ -107,8 +109,11 @@ impl Breaker {
 
     /// Returns `true` if the call is allowed to proceed.
     pub fn allow(&mut self) -> bool {
-        self.maybe_transition();
+        self.allow_with_generation().is_some()
+    }
 
+    fn allow_with_generation(&mut self) -> Option<u64> {
+        self.maybe_transition();
         let allowed = match self.state {
             State::Closed => true,
             State::Open => false,
@@ -121,25 +126,29 @@ impl Breaker {
                 }
             }
         };
-
         if allowed {
             self.stats.total_calls = self.stats.total_calls.saturating_add(1);
+            Some(self.generation)
         } else {
             self.stats.rejected = self.stats.rejected.saturating_add(1);
+            None
         }
-        allowed
     }
 
-    /// Record a successful call.
+    /// Record a successful call. For overlapping calls, prefer SyncBreaker::call
+    /// so each completion is associated with the generation that admitted it.
     pub fn on_success(&mut self) {
-        self.stats.successes = self.stats.successes.saturating_add(1);
+        self.complete_success(self.generation);
+    }
 
+    fn complete_success(&mut self, generation: u64) {
+        self.stats.successes = self.stats.successes.saturating_add(1);
+        if generation != self.generation {
+            return;
+        }
         match self.state {
-            State::Closed => {
-                self.failure_count = 0;
-            }
+            State::Closed => self.failure_count = 0,
             State::HalfOpen => {
-                // Only a completion for an admitted probe may advance recovery.
                 if self.half_open_inflight == 0 {
                     return;
                 }
@@ -149,16 +158,21 @@ impl Breaker {
                     self.transition_to_closed();
                 }
             }
-            // A request admitted before the circuit opened must not close it
-            // merely because its completion arrives after open_duration.
             State::Open => {}
         }
     }
 
-    /// Record a failed call.
+    /// Record a failed call. For overlapping calls, prefer SyncBreaker::call
+    /// so each completion is associated with the generation that admitted it.
     pub fn on_failure(&mut self) {
-        self.stats.failures = self.stats.failures.saturating_add(1);
+        self.complete_failure(self.generation);
+    }
 
+    fn complete_failure(&mut self, generation: u64) {
+        self.stats.failures = self.stats.failures.saturating_add(1);
+        if generation != self.generation {
+            return;
+        }
         match self.state {
             State::Closed => {
                 self.failure_count = self.failure_count.saturating_add(1);
@@ -167,11 +181,9 @@ impl Breaker {
                 }
             }
             State::HalfOpen => {
-                // Ignore completions that do not correspond to an admitted probe.
                 if self.half_open_inflight == 0 {
                     return;
                 }
-                // Any admitted failure while probing re-opens the circuit.
                 self.transition_to_open();
             }
             State::Open => {}
@@ -183,20 +195,18 @@ impl Breaker {
     /// Returns `None` when the circuit is open (call was rejected).
     /// Returns `Some(result)` otherwise.
     pub fn call<T, E>(&mut self, f: impl FnOnce() -> Result<T, E>) -> Option<Result<T, E>> {
-        if !self.allow() {
-            return None;
-        }
+        let generation = self.allow_with_generation()?;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             Ok(Ok(value)) => {
-                self.on_success();
+                self.complete_success(generation);
                 Some(Ok(value))
             }
             Ok(Err(error)) => {
-                self.on_failure();
+                self.complete_failure(generation);
                 Some(Err(error))
             }
             Err(payload) => {
-                self.on_failure();
+                self.complete_failure(generation);
                 std::panic::resume_unwind(payload)
             }
         }
@@ -226,6 +236,7 @@ impl Breaker {
     }
 
     fn transition_to_open(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.state = State::Open;
         self.opened_at = Some(Instant::now());
         self.failure_count = 0;
@@ -235,6 +246,7 @@ impl Breaker {
     }
 
     fn transition_to_half_open(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.state = State::HalfOpen;
         self.success_count = 0;
         self.failure_count = 0;
@@ -243,6 +255,7 @@ impl Breaker {
     }
 
     fn transition_to_closed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.state = State::Closed;
         self.failure_count = 0;
         self.success_count = 0;
@@ -291,21 +304,20 @@ impl SyncBreaker {
     }
 
     pub fn call<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Option<Result<T, E>> {
-        // Do not hold the mutex while user code runs. Otherwise a slow request
-        // serializes every caller and defeats the Half-Open concurrency limit.
-        if !self.allow() {
-            return None;
-        }
+        // Do not hold the mutex while user code runs. The generation token
+        // prevents a late completion from an older state changing a new one.
+        let generation = self.lock().allow_with_generation()?;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             Ok(result) => {
+                let mut inner = self.lock();
                 match &result {
-                    Ok(_) => self.on_success(),
-                    Err(_) => self.on_failure(),
+                    Ok(_) => inner.complete_success(generation),
+                    Err(_) => inner.complete_failure(generation),
                 }
                 Some(result)
             }
             Err(payload) => {
-                self.on_failure();
+                self.lock().complete_failure(generation);
                 std::panic::resume_unwind(payload)
             }
         }
