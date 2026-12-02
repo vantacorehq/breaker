@@ -597,7 +597,9 @@ mod tests {
         let probe = thread::spawn(move || {
             probe_breaker.call(|| {
                 probe_started_tx.send(()).unwrap();
-                probe_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                probe_release_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
                 Ok::<_, ()>(())
             })
         });
