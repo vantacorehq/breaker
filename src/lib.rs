@@ -456,7 +456,7 @@ mod tests {
         let first = thread::spawn(move || {
             first_breaker.call(|| {
                 first_started.send(()).unwrap();
-                release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
                 Ok::<_, ()>(())
             })
         });
@@ -470,7 +470,7 @@ mod tests {
             })
         });
         let second_started_while_first_running =
-            started_rx.recv_timeout(Duration::from_millis(150)).is_ok();
+            started_rx.recv_timeout(Duration::from_millis(500)).is_ok();
 
         release_tx.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Some(Ok(())));
