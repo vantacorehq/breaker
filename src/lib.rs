@@ -132,7 +132,6 @@ impl Breaker {
 
     /// Record a successful call.
     pub fn on_success(&mut self) {
-        self.maybe_transition();
         self.stats.successes = self.stats.successes.saturating_add(1);
 
         match self.state {
@@ -140,19 +139,24 @@ impl Breaker {
                 self.failure_count = 0;
             }
             State::HalfOpen => {
-                self.half_open_inflight = self.half_open_inflight.saturating_sub(1);
+                // Only a completion for an admitted probe may advance recovery.
+                if self.half_open_inflight == 0 {
+                    return;
+                }
+                self.half_open_inflight -= 1;
                 self.success_count = self.success_count.saturating_add(1);
                 if self.success_count >= self.config.success_threshold {
                     self.transition_to_closed();
                 }
             }
+            // A request admitted before the circuit opened must not close it
+            // merely because its completion arrives after open_duration.
             State::Open => {}
         }
     }
 
     /// Record a failed call.
     pub fn on_failure(&mut self) {
-        self.maybe_transition();
         self.stats.failures = self.stats.failures.saturating_add(1);
 
         match self.state {
@@ -163,8 +167,11 @@ impl Breaker {
                 }
             }
             State::HalfOpen => {
-                self.half_open_inflight = self.half_open_inflight.saturating_sub(1);
-                // any failure while probing re-opens the circuit
+                // Ignore completions that do not correspond to an admitted probe.
+                if self.half_open_inflight == 0 {
+                    return;
+                }
+                // Any admitted failure while probing re-opens the circuit.
                 self.transition_to_open();
             }
             State::Open => {}
@@ -514,6 +521,32 @@ mod tests {
         breaker.on_failure();
         assert_eq!(breaker.state(), State::Open);
         assert!(!breaker.allow());
+    }
+
+    #[test]
+    fn late_success_from_a_pre_open_call_cannot_close_the_circuit() {
+        use std::sync::{mpsc, Arc};
+        let breaker = Arc::new(SyncBreaker::new(
+            Config::new(1, 1, Duration::ZERO),
+        ));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let first_breaker = Arc::clone(&breaker);
+        let first = thread::spawn(move || {
+            first_breaker.call(|| {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(breaker.call(|| Err::<(), _>("failure")), Some(Err("failure")));
+        assert_eq!(breaker.state(), State::Open);
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Some(Ok(())));
+        assert_eq!(breaker.state(), State::Open);
     }
 
     #[test]
