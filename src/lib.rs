@@ -384,6 +384,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert!(cb.allow());
         assert_eq!(cb.state(), State::HalfOpen);
+        assert!(cb.allow());
 
         cb.on_success();
         assert_eq!(cb.state(), State::HalfOpen);
