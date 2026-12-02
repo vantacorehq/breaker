@@ -501,9 +501,8 @@ mod tests {
     #[test]
     fn panic_releases_half_open_probe_permit() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        let breaker = SyncBreaker::new(
-            Config::new(1, 1, Duration::ZERO).with_half_open_max_calls(1),
-        );
+        let breaker =
+            SyncBreaker::new(Config::new(1, 1, Duration::ZERO).with_half_open_max_calls(1));
         breaker.on_failure();
         let panicked = catch_unwind(AssertUnwindSafe(|| {
             breaker.call(|| -> Result<(), ()> { panic!("probe panic") })
