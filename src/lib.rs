@@ -118,7 +118,11 @@ impl Breaker {
             State::Closed => true,
             State::Open => false,
             State::HalfOpen => {
-                if self.half_open_inflight < self.config.half_open_max_calls {
+                if self.success_count >= self.config.success_threshold {
+                    // Stop admitting new probes once enough successes have
+                    // arrived; wait for already admitted probes to finish.
+                    false
+                } else if self.half_open_inflight < self.config.half_open_max_calls {
                     self.half_open_inflight += 1;
                     true
                 } else {
@@ -154,7 +158,9 @@ impl Breaker {
                 }
                 self.half_open_inflight -= 1;
                 self.success_count = self.success_count.saturating_add(1);
-                if self.success_count >= self.config.success_threshold {
+                if self.success_count >= self.config.success_threshold
+                    && self.half_open_inflight == 0
+                {
                     self.transition_to_closed();
                 }
             }
@@ -565,6 +571,51 @@ mod tests {
         release_tx.send(()).unwrap();
         assert_eq!(first.join().unwrap(), Some(Ok(())));
         assert_eq!(breaker.state(), State::Open);
+    }
+
+    #[test]
+    fn half_open_failure_reopens_even_after_success_threshold_is_reached() {
+        use std::sync::{mpsc, Arc};
+
+        let breaker = Arc::new(SyncBreaker::new(
+            Config::new(1, 1, Duration::ZERO).with_half_open_max_calls(2),
+        ));
+        breaker.on_failure();
+        assert_eq!(breaker.state(), State::Open);
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (success_release_tx, success_release_rx) = mpsc::channel();
+        let (failure_release_tx, failure_release_rx) = mpsc::channel();
+
+        let success_breaker = Arc::clone(&breaker);
+        let success = thread::spawn(move || {
+            success_breaker.call(|| {
+                started_tx.send("success").unwrap();
+                success_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok::<_, ()>(())
+            })
+        });
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "success");
+
+        let failure_breaker = Arc::clone(&breaker);
+        let failure = thread::spawn(move || {
+            failure_breaker.call(|| {
+                started_tx.send("failure").unwrap();
+                failure_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Err::<(), _>(())
+            })
+        });
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "failure");
+
+        success_release_tx.send(()).unwrap();
+        assert_eq!(success.join().unwrap(), Some(Ok(())));
+        assert_eq!(breaker.state(), State::HalfOpen);
+        assert!(!breaker.allow(), "no new probe after success threshold");
+
+        failure_release_tx.send(()).unwrap();
+        assert_eq!(failure.join().unwrap(), Some(Err(())));
+        assert_eq!(breaker.state(), State::Open);
+        assert_eq!(breaker.stats().times_opened, 2);
     }
 
     #[test]
