@@ -591,21 +591,31 @@ mod tests {
         let success = thread::spawn(move || {
             success_breaker.call(|| {
                 started_tx.send("success").unwrap();
-                success_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                success_release_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
                 Ok::<_, ()>(())
             })
         });
-        assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "success");
+        assert_eq!(
+            started_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "success"
+        );
 
         let failure_breaker = Arc::clone(&breaker);
         let failure = thread::spawn(move || {
             failure_breaker.call(|| {
                 started_tx.send("failure").unwrap();
-                failure_release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                failure_release_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
                 Err::<(), _>(())
             })
         });
-        assert_eq!(started_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "failure");
+        assert_eq!(
+            started_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "failure"
+        );
 
         success_release_tx.send(()).unwrap();
         assert_eq!(success.join().unwrap(), Some(Ok(())));
