@@ -588,9 +588,10 @@ mod tests {
         let (failure_release_tx, failure_release_rx) = mpsc::channel();
 
         let success_breaker = Arc::clone(&breaker);
+        let success_started_tx = started_tx.clone();
         let success = thread::spawn(move || {
             success_breaker.call(|| {
-                started_tx.send("success").unwrap();
+                success_started_tx.send("success").unwrap();
                 success_release_rx
                     .recv_timeout(Duration::from_secs(3))
                     .unwrap();
